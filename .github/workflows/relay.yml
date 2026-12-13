@@ -46,7 +46,8 @@ jobs:
           fi
       - name: Keepalive (re-enable schedule once a day)
         if: always()
-        env: { GH_TOKEN: ${{ github.token }} }
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$(date -u +%H)" = "00" ] && [ "$(date -u +%M)" -lt 5 ]; then
             gh api -X PUT "repos/${{ github.repository }}/actions/workflows/relay.yml/enable" || true
