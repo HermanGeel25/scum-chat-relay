@@ -111,16 +111,32 @@ def main():
                 with sftp.open(base + name, "rb") as f:
                     f.seek(off); data = f.read(min(size - off, MAX_READ))
                 if off == 0 and data[:2] == b"\xff\xfe": data = data[2:]; off += 2
+                # SCUM writes a newline BEFORE each line, so the newest line has no trailing newline.
+                # Take newline-terminated records, plus a trailing record if it is a complete line
+                # (matches the chat format and ends with a quote) or the file is closed (a newer log exists).
                 nl = data.rfind(b"\n\x00")
                 while nl > 0 and nl % 2: nl = data.rfind(b"\n\x00", 0, nl)
-                if nl < 0: break
-                chunk = data[:nl + 2]
+                head = data[:nl + 2] if nl >= 0 else b""
+                rest = data[len(head):]
+                if len(rest) % 2: rest = rest[:-1]
+                records = head.decode("utf-16-le", errors="replace").split("\n")[:-1] if head else []
+                consumed = len(head)
+                if rest:
+                    tail = rest.decode("utf-16-le", errors="replace").strip("\r\ufeff \x00")
+                    closed = name != names[-1]
+                    complete = bool(LINE_RE.match(tail)) and tail.endswith("'")
+                    if tail and (closed or complete or "Game version" in tail):
+                        records.append(tail); consumed += len(rest)
+                if not records: break
                 items, pos = [], off
-                for raw in chunk.decode("utf-16-le", errors="replace").split("\n")[:-1]:
-                    pos += len((raw + "\n").encode("utf-16-le"))
+                for k, raw in enumerate(records):
+                    if k < len(records) - (1 if consumed > len(head) else 0) or consumed == len(head):
+                        pos += len((raw + "\n").encode("utf-16-le"))
+                    else:
+                        pos += len(raw.encode("utf-16-le"))
                     f_ = fmt(raw)
                     if f_: items.append((f_, pos))
-                end_all = off + len(chunk)
+                end_all = off + consumed
                 for content, end in batches(items):
                     post(content); posted += content.count("\n") + 1
                     st["offset"] = end; save(st)      # advance only after Discord accepted
