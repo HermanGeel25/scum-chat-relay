@@ -1,0 +1,53 @@
+name: SCUM chat relay
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: scum-chat-relay
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore state branch (filename + offset only)
+        run: |
+          if git ls-remote --exit-code --heads origin state >/dev/null 2>&1; then
+            git clone --quiet --depth 1 --branch state "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state
+          else
+            mkdir -p state && git -C state init --quiet -b state
+            git -C state remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          fi
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install --quiet paramiko
+      - name: Relay new chat lines
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT }}
+          SFTP_USER: ${{ secrets.SFTP_USER }}
+          SFTP_PATH: ${{ secrets.SFTP_PATH }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python relay_once.py
+      - name: Save state
+        if: always()
+        run: |
+          cd state
+          git add state.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git -c user.name=relay -c user.email=relay@users.noreply.github.com commit --quiet -m "state"
+            git push --quiet origin HEAD:state || { git pull --quiet --rebase origin state && git push --quiet origin HEAD:state; }
+          fi
+      - name: Keepalive (re-enable schedule once a day)
+        if: always()
+        env: { GH_TOKEN: ${{ github.token }} }
+        run: |
+          if [ "$(date -u +%H)" = "00" ] && [ "$(date -u +%M)" -lt 5 ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/relay.yml/enable" || true
+          fi
